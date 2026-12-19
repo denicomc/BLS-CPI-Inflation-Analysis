@@ -70,10 +70,12 @@ BLS_EMAIL <- "rortybomb@gmail.com"  # BLS requests a contact email in user-agent
 load_cpi_data <- function() {
 
   fetch_bls <- function(url) {
-    GET(url, user_agent(BLS_EMAIL)) %>%
-      content(as = "text") %>%
-      fread() %>%
-      clean_names()
+    response <- GET(url, user_agent(BLS_EMAIL), timeout(30))
+    if (http_error(response)) {
+      stop("BLS request failed (", status_code(response), "): ", url)
+    }
+    content(response, as = "text", encoding = "UTF-8") %>%
+      fread() %>% clean_names()
   }
 
   message("Fetching CPI observations...")
@@ -82,8 +84,8 @@ load_cpi_data <- function() {
       series_id = trimws(series_id),
       value     = suppressWarnings(as.numeric(value)),
       date      = as.Date(
-        paste(substr(period, 2, 3), "01", substr(year, 3, 4), sep = "/"),
-        "%m/%d/%y"
+        paste(substr(period, 2, 3), "01", year, sep = "/"),
+        "%m/%d/%Y"
       )
     )
 
@@ -295,17 +297,29 @@ server <- function(input, output, session) {
     trim_hi     <- 1 - trim_lo
     include_oer <- input$include_oer
 
-    # Build the set of months to display: n_months counting back from the
-    # most recent month in the data
-    latest_month <- month(max(cpi$date, na.rm = TRUE))
-    show_months  <- ((seq(latest_month, latest_month + input$n_months - 1) - 1) %% 12) + 1
+    # Build an actual rolling date range ending at the latest observation.
+    latest_date <- max(cpi$date, na.rm = TRUE)
+    start_date  <- latest_date %m-% months(input$n_months - 1)
 
-    cpi %>%
+    filtered <- cpi %>%
       filter(
         item_name %in% MEDIAN_COMPONENTS |
         (include_oer & item_name == "Owners' equivalent rent of residences")
       ) %>%
-      filter(period != "M13", trimws(seasonal) == "S") %>%
+      filter(period != "M13", trimws(seasonal) == "S")
+
+    missing_weight_count <- filtered %>%
+      filter(date >= start_date) %>%
+      summarise(n_missing = sum(is.na(weight))) %>%
+      pull(n_missing)
+    if (missing_weight_count > 0) {
+      stop(sprintf(
+        "%d component observations in the selected date range have no CPI weight.",
+        missing_weight_count
+      ))
+    }
+
+    filtered %>%
       arrange(date) %>%
       group_by(item_name) %>%
       mutate(mom_chg = value / lag(value, 1) - 1) %>%   # month-over-month change
@@ -321,7 +335,7 @@ server <- function(input, output, session) {
       mutate(ann_chg = (1 + mom_chg)^12 - 1) %>%        # annualised
       filter(cumwt >= trim_lo, cumwt <= trim_hi) %>%
       filter(date >= as.Date(input$start_date)) %>%
-      filter(month(date) %in% show_months) %>%
+      filter(date >= start_date, date <= latest_date) %>%
       filter(!is.na(ann_chg)) %>%
       mutate(
         month_label = fct_rev(fct_reorder(format(date, "%B, %Y"), date))
@@ -423,8 +437,8 @@ server <- function(input, output, session) {
     trim_lo     <- input$trim_pct / 100
     trim_hi     <- 1 - trim_lo
     include_oer <- input$include_oer
-    latest_month <- month(max(cpi$date, na.rm = TRUE))
-    show_months  <- ((seq(latest_month, latest_month + input$n_months - 1) - 1) %% 12) + 1
+    latest_date <- max(cpi$date, na.rm = TRUE)
+    start_date  <- latest_date %m-% months(input$n_months - 1)
 
     cat("=== FILTER FUNNEL ===\n")
 
@@ -458,13 +472,12 @@ server <- function(input, output, session) {
     s5 <- s4 %>% filter(cumwt >= trim_lo, cumwt <= trim_hi)
     cat(sprintf("After trim filter:        %d rows\n", nrow(s5)))
 
-    s6 <- s5 %>% filter(date >= as.Date(input$start_date))
+    s6 <- s5 %>% filter(date >= as.Date(input$start_date), date >= start_date, date <= latest_date)
     cat(sprintf("After start_date filter:  %d rows\n", nrow(s6)))
 
-    s7 <- s6 %>% filter(month(date) %in% show_months)
-    cat(sprintf("After months filter:      %d rows\n", nrow(s7)))
-    cat(sprintf("  show_months: %s\n",  paste(sort(show_months), collapse=", ")))
-    cat(sprintf("  months in data: %s\n", paste(sort(unique(month(s6$date))), collapse=", ")))
+    s7 <- s6
+    cat(sprintf("After rolling date filter: %d rows\n", nrow(s7)))
+    cat(sprintf("  date range: %s to %s\n", format(start_date), format(latest_date)))
 
     s8 <- s7 %>% mutate(ann_chg = (1 + mom_chg)^12 - 1) %>% filter(!is.na(ann_chg))
     cat(sprintf("After NA ann_chg drop:    %d rows\n\n", nrow(s8)))

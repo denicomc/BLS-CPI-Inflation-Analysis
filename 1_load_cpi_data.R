@@ -1,0 +1,72 @@
+###############################################################
+# Code to read in inflation data from BLS website and begin analysis.
+# This file reads in and store the CPI data.
+# Requires inflation_weights.csv file as weights aren't stored on download site.
+# Mike Konczal
+# Last updated 2/13/2023
+
+# Takes in 2023 weights in a secondary folder, and then chooses which is present.
+# Needs a more general solution with previous weights prior to 2022.
+# For future update.
+
+library(janitor)
+library(tidyverse)
+library(httr)
+library(data.table)
+library(magrittr)
+
+############### SECTION 1: READ IN AND CLEAN UP DATA #####################
+
+project_root <- if (file.exists("weights/inflation_weights.csv")) "." else ".."
+
+fetch_bls_text <- function(url) {
+  response <- GET(url, user_agent("rortybomb@gmail.com"), timeout(30))
+  if (http_error(response)) {
+    stop("BLS request failed (", status_code(response), "): ", url)
+  }
+  content(response, as = "text", encoding = "UTF-8")
+}
+
+cpi_data <- fetch_bls_text("https://download.bls.gov/pub/time.series/cu/cu.data.0.Current") %>%
+  fread()
+cpi_data <- cpi_data %>%
+  clean_names()
+cpi_data$value <- as.numeric(cpi_data$value)
+cpi_data$series_id <- str_trim(cpi_data$series_id)
+cpi_data$date <- paste(substr(cpi_data$period, 2,3), "01", cpi_data$year, sep="/")
+cpi_data$date <- as.Date(cpi_data$date, "%m/%d/%Y")
+
+series <- fetch_bls_text("https://download.bls.gov/pub/time.series/cu/cu.series") %>%
+  fread()
+series <- series %>%
+  clean_names()
+series$series_id <- str_trim(series$series_id)
+
+items <- fetch_bls_text("https://download.bls.gov/pub/time.series/cu/cu.item") %>%
+  fread()
+series <- inner_join(series, items, by = c("item_code"))
+
+area_code <- fetch_bls_text("https://download.bls.gov/pub/time.series/cu/cu.area") %>%
+  fread()
+series <- inner_join(series, area_code, by = c("area_code"))
+
+
+cpi_data <- inner_join(cpi_data, series, by = c("series_id"))
+
+# Remove columns we don't need - note may want in the future.
+#cpi_data <- select(cpi_data, -c("footnote_codes.x", "area_code", "periodicity_code", "base_period", "footnote_codes.y", "begin_year", "begin_period", "end_year", "end_period", "selectable", "sort_sequence", "base_code"))
+
+# Add weight data from seperate csv file, as it's not on the download website.
+# NOTE: 2021 weights are added to all years. Future TK to do year by year weighting.
+cpi_weights <- read_csv(file = file.path(project_root, "weights/inflation_weights.csv")) %>% select(-year_weight)
+
+cpi_data <- inner_join(cpi_data, cpi_weights, by = c("item_name"))
+cpi_weights <- read_csv(file = file.path(project_root, "weights/inflation_weights_2023.csv")) %>% select(item_name, weight_2023 = weight, year = year_weight)
+cpi_data <- left_join(cpi_data, cpi_weights, by = c("item_name", "year"))
+
+cpi_data$weight <- ifelse(!is.na(cpi_data$weight_2023),cpi_data$weight_2023,cpi_data$weight)
+rm(series, items, cpi_weights)
+
+#save(cpi_data, file = "data/last_cpi_data.RData")
+
+########

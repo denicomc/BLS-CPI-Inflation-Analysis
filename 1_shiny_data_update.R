@@ -82,8 +82,8 @@ pce_density_values <- NIPA_monthly_data %>%
   group_by(series_code) %>%
   mutate(Pchange1a = (value / lag(value,1))^12 - 1,
          Pchange3a = (value / lag(value,3))^4 - 1,
-         Pchange6a = (value / lag(value,3))^2 - 1,
-         Pchange12 = (value / lag(value,3)) - 1
+         Pchange6a = (value / lag(value,6))^2 - 1,
+         Pchange12 = (value / lag(value,12)) - 1
          ) %>%
   ungroup() %>%
   pivot_longer(Pchange1a:Pchange12, names_to = "length_type", values_to = "Pvalues") %>%

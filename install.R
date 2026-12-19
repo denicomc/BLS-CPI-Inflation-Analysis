@@ -9,7 +9,10 @@ pkgs <- c(
   "viridis",
   "scales",
   "shiny",
-  "hrbrthemes"
+  "hrbrthemes",
+  "ggrepel",
+  "gt",
+  "quantmod"
 )
 
 installed <- rownames(installed.packages())
